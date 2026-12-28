@@ -1,6 +1,7 @@
 package test
 
 import (
+	"context"
 	"math/rand"
 	"sync"
 	"time"
@@ -59,26 +60,29 @@ func (p *HeroPublisher) GetError() error {
 
 // Run starts the publisher
 func (p *HeroPublisher) run(wg *sync.WaitGroup, mq messaging.IMessageBus) {
+	if wg != nil {
+		defer wg.Done()
+	}
 
-	rand.NewSource(time.Now().UnixNano())
+	ticker := time.NewTicker(p.interval)
+	defer ticker.Stop()
+	timer := time.NewTimer(p.duration)
+	defer timer.Stop()
 
+	ctx := context.Background()
 	// Run publisher until timeout and push status message every time interval
-	after := time.After(p.duration)
 	for {
 		select {
-		case _ = <-time.Tick(p.interval):
+		case <-ticker.C:
 			idx := rand.Intn(len(list_of_heroes))
 			hero := list_of_heroes[idx].(*Hero)
 			message := newHeroMessage(p.topic, hero)
-			if err := mq.Publish(message); err != nil {
+			if err := mq.Publish(ctx, message); err != nil {
 				logger.Error("error publishing message: %s", err.Error())
 			} else {
 				logger.Info("message: %s published", message.SessionId())
 			}
-		case <-after:
-			if wg != nil {
-				wg.Done()
-			}
+		case <-timer.C:
 			return
 		}
 	}

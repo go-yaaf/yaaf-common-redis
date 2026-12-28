@@ -5,6 +5,7 @@
 package test
 
 import (
+	"context"
 	"fmt"
 	"github.com/go-yaaf/yaaf-common-redis/redis"
 	"github.com/go-yaaf/yaaf-common/messaging"
@@ -21,30 +22,32 @@ var RedisTopic = "hero"
 func TestRedisProducer(t *testing.T) {
 	skipCI(t)
 
+	ctx := context.Background()
 	cli, err := facilities.NewRedisMessageBus(RedisURI)
 	if err != nil {
 		panic(any(err))
 	}
+	defer cli.Close()
 
-	if er := cli.Ping(5, 5); er != nil {
+	if er := cli.Ping(ctx, 5, 5); er != nil {
 		fmt.Println("error pinging database")
-		panic(any(err))
+		panic(any(er))
 	}
 
-	prod, er2 := cli.CreateProducer(RedisTopic)
+	prod, er2 := cli.CreateProducer(ctx, RedisTopic)
 	if er2 != nil {
 		fmt.Println("error creating producer")
-		panic(any(err))
+		panic(any(er2))
 	}
 
-	// Run in loop and produce heroes every 100 milli
+	// Run in loop and produce heroes every 500 milli
 	count := 0
 	for {
 		count++
 
 		msg := GetRandomHeroMessage(RedisTopic)
 		fmt.Printf("%d: creating hero: %s [%s] \n", count, msg.Addressee(), msg.SessionId())
-		if er := prod.Publish(msg); er != nil {
+		if er := prod.Publish(ctx, msg); er != nil {
 			panic(any(er))
 		}
 		time.Sleep(time.Millisecond * 500)
@@ -54,29 +57,32 @@ func TestRedisProducer(t *testing.T) {
 func TestRedisConsumer(t *testing.T) {
 	skipCI(t)
 
+	ctx := context.Background()
 	cli, err := facilities.NewRedisMessageBus(RedisURI)
 	if err != nil {
 		panic(any(err))
 	}
+	defer cli.Close()
 
-	if er := cli.Ping(5, 5); er != nil {
+	if er := cli.Ping(ctx, 5, 5); er != nil {
 		fmt.Println("error pinging database")
-		panic(any(err))
+		panic(any(er))
 	}
 
-	cons, er2 := cli.CreateConsumer("subscription", NewHeroMessage, RedisTopic)
+	cons, er2 := cli.CreateConsumer(ctx, "subscription", NewHeroMessage, RedisTopic)
 	if er2 != nil {
 		fmt.Println("error creating consumer")
-		panic(any(err))
+		panic(any(er2))
 	}
+	defer cons.Close()
 
-	// Run in loop and produce heroes every 100 milli
+	// Run in loop and consume heroes
 	count := 0
 
 	for {
 		count++
 
-		if msg, er3 := cons.Read(time.Hour); er3 != nil {
+		if msg, er3 := cons.Read(ctx, time.Hour); er3 != nil {
 			fmt.Printf("error reading message: %s \n", er3.Error())
 			panic(any(er3))
 		} else {
@@ -88,20 +94,22 @@ func TestRedisConsumer(t *testing.T) {
 func TestRedisProducerConsumer(t *testing.T) {
 	skipCI(t)
 
+	ctx := context.Background()
 	cli, err := facilities.NewRedisMessageBus(RedisURI)
 	if err != nil {
 		panic(any(err))
 	}
+	defer cli.Close()
 
-	if er := cli.Ping(5, 5); er != nil {
+	if er := cli.Ping(ctx, 5, 5); er != nil {
 		fmt.Println("error pinging database")
-		panic(any(err))
+		panic(any(er))
 	}
 
-	prod, er2 := cli.CreateProducer(RedisTopic)
+	prod, er2 := cli.CreateProducer(ctx, RedisTopic)
 	if er2 != nil {
 		fmt.Println("error creating producer")
-		panic(any(err))
+		panic(any(er2))
 	}
 
 	// Listen to topic
@@ -110,7 +118,7 @@ func TestRedisProducerConsumer(t *testing.T) {
 		return true
 	}
 
-	if sub, er := cli.Subscribe("subscriber", NewHeroMessage, cb, RedisTopic); er != nil {
+	if sub, er := cli.Subscribe(ctx, "subscriber", NewHeroMessage, cb, RedisTopic); er != nil {
 		panic(any(er))
 	} else {
 		fmt.Println("Subscribe to topic returns", sub)
@@ -123,7 +131,7 @@ func TestRedisProducerConsumer(t *testing.T) {
 
 		msg := GetRandomHeroMessage(RedisTopic)
 		fmt.Printf("%d: creating hero: %s [%s] \n", count, msg.Addressee(), msg.SessionId())
-		if er := prod.Publish(msg); er != nil {
+		if er := prod.Publish(ctx, msg); er != nil {
 			panic(any(er))
 		}
 		time.Sleep(time.Millisecond * 500)

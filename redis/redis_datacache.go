@@ -1,9 +1,9 @@
-// Structure definitions and factory method for redis implementation of IDataCache and IMessageBus
-//
+// Redis based implementation of IDataCache interface.
 
 package facilities
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -11,162 +11,181 @@ import (
 	. "github.com/go-yaaf/yaaf-common/entity"
 )
 
+// itemToBytes converts a Redis MGet reply element (string or []byte) to []byte.
+func itemToBytes(item any) ([]byte, bool) {
+	switch v := item.(type) {
+	case string:
+		return []byte(v), true
+	case []byte:
+		return v, true
+	default:
+		return nil, false
+	}
+}
+
 // region Key actions ----------------------------------------------------------------------------------------------
 
-// GetRaw gets the value of a key in a byte array format.
-func (r *RedisAdapter) GetRaw(key string) ([]byte, error) {
-	var bytes []byte
-	cmd := r.rc.Get(r.ctx, key)
-	if err := cmd.Err(); err != nil {
-		return nil, err
-	} else {
-		if bytes, err = cmd.Bytes(); err != nil {
-			return nil, err
-		} else {
-			return bytes, nil
-		}
-	}
+// GetRaw gets the value of a key as a raw byte slice.
+func (r *RedisAdapter) GetRaw(ctx context.Context, key string) ([]byte, error) {
+	ctx = normalizeContext(ctx)
+	return r.rc.Get(ctx, key).Bytes()
 }
 
 // Get gets the value of a key and decodes it into an entity.
-func (r *RedisAdapter) Get(factory EntityFactory, key string) (Entity, error) {
-	if bytes, err := r.GetRaw(key); err != nil {
+func (r *RedisAdapter) Get(ctx context.Context, factory EntityFactory, key string) (Entity, error) {
+	bytes, err := r.GetRaw(ctx, key)
+	if err != nil {
 		return nil, err
-	} else {
-		return rawToEntity(factory, bytes)
 	}
+	return rawToEntity(factory, bytes)
 }
 
-// SetRaw sets the value of a key from a byte array, with an optional expiration.
-func (r *RedisAdapter) SetRaw(key string, bytes []byte, expiration ...time.Duration) error {
+// SetRaw sets the value of a key from a byte slice, with an optional expiration.
+func (r *RedisAdapter) SetRaw(ctx context.Context, key string, bytes []byte, expiration ...time.Duration) error {
+	ctx = normalizeContext(ctx)
+	var exp time.Duration
 	if len(expiration) > 0 {
-		return r.rc.Set(r.ctx, key, bytes, expiration[0]).Err()
-	} else {
-		return r.rc.Set(r.ctx, key, bytes, 0).Err()
+		exp = expiration[0]
 	}
+	return r.rc.Set(ctx, key, bytes, exp).Err()
 }
 
 // Set sets the value of a key from an entity, with an optional expiration.
-func (r *RedisAdapter) Set(key string, entity Entity, expiration ...time.Duration) error {
-	if bytes, err := entityToRaw(entity); err != nil {
+func (r *RedisAdapter) Set(ctx context.Context, key string, entity Entity, expiration ...time.Duration) error {
+	bytes, err := entityToRaw(entity)
+	if err != nil {
 		return err
-	} else {
-		return r.SetRaw(key, bytes, expiration...)
 	}
+	return r.SetRaw(ctx, key, bytes, expiration...)
 }
 
 // SetNX sets the value of a key from an entity only if the key does not already exist.
 // It returns false if the key exists. An optional expiration can be provided.
-func (r *RedisAdapter) SetNX(key string, entity Entity, expiration ...time.Duration) (bool, error) {
-	if bytes, err := entityToRaw(entity); err != nil {
+func (r *RedisAdapter) SetNX(ctx context.Context, key string, entity Entity, expiration ...time.Duration) (bool, error) {
+	bytes, err := entityToRaw(entity)
+	if err != nil {
 		return false, err
-	} else {
-		return r.SetRawNX(key, bytes, expiration...)
 	}
+	return r.SetRawNX(ctx, key, bytes, expiration...)
 }
 
-// SetRawNX sets the value of a key from a byte array only if the key does not already exist.
+// SetRawNX sets the value of a key from a byte slice only if the key does not already exist.
 // It returns false if the key exists. An optional expiration can be provided.
-func (r *RedisAdapter) SetRawNX(key string, bytes []byte, expiration ...time.Duration) (bool, error) {
-	var exp time.Duration = 0
+func (r *RedisAdapter) SetRawNX(ctx context.Context, key string, bytes []byte, expiration ...time.Duration) (bool, error) {
+	ctx = normalizeContext(ctx)
+	var exp time.Duration
 	if len(expiration) > 0 {
 		exp = expiration[0]
 	}
-	return r.rc.SetNX(r.ctx, key, bytes, exp).Result()
+	return r.rc.SetNX(ctx, key, bytes, exp).Result()
 }
 
 // Del deletes one or more keys.
-func (r *RedisAdapter) Del(keys ...string) error {
-	return r.rc.Del(r.ctx, keys...).Err()
+func (r *RedisAdapter) Del(ctx context.Context, keys ...string) error {
+	ctx = normalizeContext(ctx)
+	return r.rc.Del(ctx, keys...).Err()
 }
 
 // GetKeys gets the values of all the given keys as entities.
-func (r *RedisAdapter) GetKeys(factory EntityFactory, keys ...string) ([]Entity, error) {
-	cmd := r.rc.MGet(r.ctx, keys...)
-	if cmd.Err() != nil {
-		return nil, cmd.Err()
+func (r *RedisAdapter) GetKeys(ctx context.Context, factory EntityFactory, keys ...string) ([]Entity, error) {
+	ctx = normalizeContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if factory == nil {
+		return nil, fmt.Errorf("entity factory cannot be nil")
+	}
+	if len(keys) == 0 {
+		return make([]Entity, 0), nil
 	}
 
-	if list, err := cmd.Result(); err != nil {
+	list, err := r.rc.MGet(ctx, keys...).Result()
+	if err != nil {
 		return nil, err
-	} else {
-		entities := make([]Entity, 0)
-		for _, item := range list {
-			if item != nil {
-				if entity, err := rawToEntity(factory, item.([]byte)); err == nil {
-					entities = append(entities, entity)
-				}
-			}
-		}
-		return entities, nil
 	}
+
+	entities := make([]Entity, 0, len(list))
+	for i, item := range list {
+		if item == nil {
+			continue
+		}
+		raw, ok := itemToBytes(item)
+		if !ok {
+			return nil, fmt.Errorf("unexpected value type %T for key %s", item, keys[i])
+		}
+		ent, unmarshalErr := rawToEntity(factory, raw)
+		if unmarshalErr != nil {
+			return nil, fmt.Errorf("failed to unmarshal entity for key %s: %w", keys[i], unmarshalErr)
+		}
+		entities = append(entities, ent)
+	}
+	return entities, nil
 }
 
 // GetRawKeys gets the raw values of all the given keys.
-func (r *RedisAdapter) GetRawKeys(keys ...string) ([]Tuple[string, []byte], error) {
-	cmd := r.rc.MGet(r.ctx, keys...)
-	if cmd.Err() != nil {
-		return nil, cmd.Err()
+func (r *RedisAdapter) GetRawKeys(ctx context.Context, keys ...string) ([]Tuple[string, []byte], error) {
+	ctx = normalizeContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(keys) == 0 {
+		return make([]Tuple[string, []byte], 0), nil
 	}
 
-	if list, err := cmd.Result(); err != nil {
+	list, err := r.rc.MGet(ctx, keys...).Result()
+	if err != nil {
 		return nil, err
-	} else {
-		tuples := make([]Tuple[string, []byte], 0)
-		for i, item := range list {
-			if item != nil {
-				tuple := Tuple[string, []byte]{Key: keys[i], Value: item.([]byte)}
-				tuples = append(tuples, tuple)
-			}
-		}
-		return tuples, nil
 	}
+
+	tuples := make([]Tuple[string, []byte], 0, len(list))
+	for i, item := range list {
+		if item == nil || i >= len(keys) {
+			continue
+		}
+		raw, ok := itemToBytes(item)
+		if !ok {
+			return nil, fmt.Errorf("unexpected value type %T for key %s", item, keys[i])
+		}
+		tuples = append(tuples, Tuple[string, []byte]{Key: keys[i], Value: raw})
+	}
+	return tuples, nil
 }
 
-// AddRaw sets the byte array value of a key only if the key does not exist.
-func (r *RedisAdapter) AddRaw(key string, bytes []byte, expiration time.Duration) (bool, error) {
-	if cmd := r.rc.SetNX(r.ctx, key, bytes, expiration); cmd.Err() != nil {
-		return false, cmd.Err()
-	} else {
-		return cmd.Result()
-	}
+// AddRaw sets the byte slice value of a key only if the key does not exist.
+func (r *RedisAdapter) AddRaw(ctx context.Context, key string, bytes []byte, expiration time.Duration) (bool, error) {
+	ctx = normalizeContext(ctx)
+	return r.rc.SetNX(ctx, key, bytes, expiration).Result()
 }
 
 // Add sets the value of a key from an entity only if the key does not exist.
-func (r *RedisAdapter) Add(key string, entity Entity, expiration time.Duration) (bool, error) {
-	if bytes, err := entityToRaw(entity); err != nil {
+func (r *RedisAdapter) Add(ctx context.Context, key string, entity Entity, expiration time.Duration) (bool, error) {
+	bytes, err := entityToRaw(entity)
+	if err != nil {
 		return false, err
-	} else {
-		return r.AddRaw(key, bytes, expiration)
 	}
+	return r.AddRaw(ctx, key, bytes, expiration)
 }
 
 // Rename renames a key.
-func (r *RedisAdapter) Rename(key string, newKey string) error {
-	return r.rc.Rename(r.ctx, key, newKey).Err()
+func (r *RedisAdapter) Rename(ctx context.Context, key string, newKey string) error {
+	ctx = normalizeContext(ctx)
+	return r.rc.Rename(ctx, key, newKey).Err()
 }
 
 // Scan iterates through keys from the provided cursor that match a pattern.
-func (r *RedisAdapter) Scan(from uint64, match string, count int64) (keys []string, cursor uint64, err error) {
-	scanCmd := r.rc.Scan(r.ctx, from, match, count)
-	if err = scanCmd.Err(); err != nil {
-		return nil, 0, err
-	} else {
-		if list, cur, er := scanCmd.Result(); er != nil {
-			return nil, 0, er
-		} else {
-			return list, cur, nil
-		}
-	}
+func (r *RedisAdapter) Scan(ctx context.Context, from uint64, match string, count int64) (keys []string, cursor uint64, err error) {
+	ctx = normalizeContext(ctx)
+	return r.rc.Scan(ctx, from, match, count).Result()
 }
 
 // Exists checks if a key exists.
-func (r *RedisAdapter) Exists(key string) (result bool, err error) {
-	if cmd := r.rc.Exists(r.ctx, key); cmd.Err() != nil {
-		return false, cmd.Err()
-	} else {
-		return cmd.Val() > 0, nil
+func (r *RedisAdapter) Exists(ctx context.Context, key string) (result bool, err error) {
+	ctx = normalizeContext(ctx)
+	val, err := r.rc.Exists(ctx, key).Result()
+	if err != nil {
+		return false, err
 	}
+	return val > 0, nil
 }
 
 // endregion
@@ -174,131 +193,121 @@ func (r *RedisAdapter) Exists(key string) (result bool, err error) {
 // region Hash actions ---------------------------------------------------------------------------------------------
 
 // HGet gets the value of a hash field and decodes it into an entity.
-func (r *RedisAdapter) HGet(factory EntityFactory, key, field string) (Entity, error) {
-	if bytes, err := r.HGetRaw(key, field); err != nil {
+func (r *RedisAdapter) HGet(ctx context.Context, factory EntityFactory, key, field string) (Entity, error) {
+	bytes, err := r.HGetRaw(ctx, key, field)
+	if err != nil {
 		return nil, err
-	} else {
-		return rawToEntity(factory, bytes)
 	}
+	return rawToEntity(factory, bytes)
 }
 
-// HGetRaw gets the raw value of a hash field as a byte array.
-func (r *RedisAdapter) HGetRaw(key, field string) ([]byte, error) {
-	cmd := r.rc.HGet(r.ctx, key, field)
-	if cmd.Err() != nil {
-		return nil, cmd.Err()
-	} else {
-		if bytes, err := cmd.Bytes(); err != nil {
-			return nil, err
-		} else {
-			return bytes, nil
-		}
-	}
+// HGetRaw gets the raw value of a hash field as a byte slice.
+func (r *RedisAdapter) HGetRaw(ctx context.Context, key, field string) ([]byte, error) {
+	ctx = normalizeContext(ctx)
+	return r.rc.HGet(ctx, key, field).Bytes()
 }
 
 // HKeys gets all the fields in a hash.
-func (r *RedisAdapter) HKeys(key string) ([]string, error) {
-	if cmd := r.rc.HKeys(r.ctx, key); cmd.Err() != nil {
-		return nil, cmd.Err()
-	} else {
-		return cmd.Val(), nil
-	}
+func (r *RedisAdapter) HKeys(ctx context.Context, key string) ([]string, error) {
+	ctx = normalizeContext(ctx)
+	return r.rc.HKeys(ctx, key).Result()
 }
 
 // HGetAll gets all the fields and values in a hash and decodes them into entities.
-func (r *RedisAdapter) HGetAll(factory EntityFactory, key string) (map[string]Entity, error) {
-	if cmd := r.rc.HGetAll(r.ctx, key); cmd.Err() != nil {
-		return nil, cmd.Err()
-	} else {
-		result := make(map[string]Entity)
-		for k, str := range cmd.Val() {
-			if entity, er := rawToEntity(factory, []byte(str)); er == nil {
-				result[k] = entity
-			}
-		}
-		return result, nil
+func (r *RedisAdapter) HGetAll(ctx context.Context, factory EntityFactory, key string) (map[string]Entity, error) {
+	ctx = normalizeContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
+	if factory == nil {
+		return nil, fmt.Errorf("entity factory cannot be nil")
+	}
+
+	vals, err := r.rc.HGetAll(ctx, key).Result()
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]Entity, len(vals))
+	for k, str := range vals {
+		ent, er := rawToEntity(factory, []byte(str))
+		if er != nil {
+			return nil, fmt.Errorf("failed to unmarshal field %s in hash %s: %w", k, key, er)
+		}
+		result[k] = ent
+	}
+	return result, nil
 }
 
 // HGetRawAll gets all the fields and their raw values in a hash.
-func (r *RedisAdapter) HGetRawAll(key string) (map[string][]byte, error) {
-	if cmd := r.rc.HGetAll(r.ctx, key); cmd.Err() != nil {
-		return nil, cmd.Err()
-	} else {
-		result := make(map[string][]byte)
-		for k, str := range cmd.Val() {
-			result[k] = []byte(str)
-		}
-		return result, nil
+func (r *RedisAdapter) HGetRawAll(ctx context.Context, key string) (map[string][]byte, error) {
+	ctx = normalizeContext(ctx)
+	vals, err := r.rc.HGetAll(ctx, key).Result()
+	if err != nil {
+		return nil, err
 	}
+	result := make(map[string][]byte, len(vals))
+	for k, str := range vals {
+		result[k] = []byte(str)
+	}
+	return result, nil
 }
 
 // HSet sets the value of a hash field from an entity.
-func (r *RedisAdapter) HSet(key, field string, entity Entity) error {
-	if bytes, err := entityToRaw(entity); err != nil {
+func (r *RedisAdapter) HSet(ctx context.Context, key, field string, entity Entity) error {
+	ctx = normalizeContext(ctx)
+	bytes, err := entityToRaw(entity)
+	if err != nil {
 		return err
-	} else {
-		return r.rc.HSet(r.ctx, key, field, bytes).Err()
 	}
+	return r.rc.HSet(ctx, key, field, bytes).Err()
 }
 
-// HSetRaw sets the raw value of a hash field from a byte array.
-func (r *RedisAdapter) HSetRaw(key, field string, bytes []byte) error {
-	return r.rc.HSet(r.ctx, key, field, bytes).Err()
+// HSetRaw sets the raw value of a hash field from a byte slice.
+func (r *RedisAdapter) HSetRaw(ctx context.Context, key, field string, bytes []byte) error {
+	ctx = normalizeContext(ctx)
+	return r.rc.HSet(ctx, key, field, bytes).Err()
 }
 
 // HSetNX sets the value of a hash field from an entity only if the field does not already exist.
 // Returns false if the field already exists.
-func (r *RedisAdapter) HSetNX(key string, field string, entity Entity) (bool, error) {
-	if bytes, err := entityToRaw(entity); err != nil {
+func (r *RedisAdapter) HSetNX(ctx context.Context, key string, field string, entity Entity) (bool, error) {
+	ctx = normalizeContext(ctx)
+	bytes, err := entityToRaw(entity)
+	if err != nil {
 		return false, err
-	} else {
-		return r.rc.HSetNX(r.ctx, key, field, bytes).Result()
 	}
+	return r.rc.HSetNX(ctx, key, field, bytes).Result()
 }
 
-// HSetRawNX sets the raw value of a hash field from a byte array only if the field does not already exist.
+// HSetRawNX sets the raw value of a hash field from a byte slice only if the field does not already exist.
 // Returns false if the field already exists.
-func (r *RedisAdapter) HSetRawNX(key string, field string, bytes []byte) (bool, error) {
-	return r.rc.HSetNX(r.ctx, key, field, bytes).Result()
+func (r *RedisAdapter) HSetRawNX(ctx context.Context, key string, field string, bytes []byte) (bool, error) {
+	ctx = normalizeContext(ctx)
+	return r.rc.HSetNX(ctx, key, field, bytes).Result()
 }
 
 // HDel deletes one or more hash fields.
-func (r *RedisAdapter) HDel(key string, fields ...string) error {
-	return r.rc.HDel(r.ctx, key, fields...).Err()
+func (r *RedisAdapter) HDel(ctx context.Context, key string, fields ...string) error {
+	ctx = normalizeContext(ctx)
+	return r.rc.HDel(ctx, key, fields...).Err()
 }
 
 // HAdd sets the value of a hash field from an entity only if the field does not exist.
 // This is an alias for HSetNX.
-func (r *RedisAdapter) HAdd(key, field string, entity Entity) (bool, error) {
-	if bytes, err := entityToRaw(entity); err != nil {
-		return false, err
-	} else {
-		if err = r.rc.HSetNX(r.ctx, key, field, bytes).Err(); err != nil {
-			return false, err
-		} else {
-			return true, nil
-		}
-	}
+func (r *RedisAdapter) HAdd(ctx context.Context, key, field string, entity Entity) (bool, error) {
+	return r.HSetNX(ctx, key, field, entity)
 }
 
-// HAddRaw sets the raw value of a hash field from a byte array only if the field does not exist.
+// HAddRaw sets the raw value of a hash field from a byte slice only if the field does not exist.
 // This is an alias for HSetRawNX.
-func (r *RedisAdapter) HAddRaw(key, field string, bytes []byte) (bool, error) {
-	if err := r.rc.HSetNX(r.ctx, key, field, bytes).Err(); err != nil {
-		return false, err
-	} else {
-		return true, nil
-	}
+func (r *RedisAdapter) HAddRaw(ctx context.Context, key, field string, bytes []byte) (bool, error) {
+	return r.HSetRawNX(ctx, key, field, bytes)
 }
 
 // HExists checks if a field exists in a hash.
-func (r *RedisAdapter) HExists(key, field string) (bool, error) {
-	if cmd := r.rc.HExists(r.ctx, key, field); cmd.Err() != nil {
-		return false, cmd.Err()
-	} else {
-		return cmd.Val(), nil
-	}
+func (r *RedisAdapter) HExists(ctx context.Context, key, field string) (bool, error) {
+	ctx = normalizeContext(ctx)
+	return r.rc.HExists(ctx, key, field).Result()
 }
 
 // endregion
@@ -306,109 +315,138 @@ func (r *RedisAdapter) HExists(key, field string) (bool, error) {
 // region List actions ---------------------------------------------------------------------------------------------
 
 // RPush appends one or multiple values to a list.
-func (r *RedisAdapter) RPush(key string, value ...Entity) error {
-	values := make([]any, 0)
+func (r *RedisAdapter) RPush(ctx context.Context, key string, value ...Entity) error {
+	ctx = normalizeContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(value) == 0 {
+		return nil
+	}
+	values := make([]any, 0, len(value))
 	for _, v := range value {
-		if bytes, err := entityToRaw(v); err == nil {
-			values = append(values, bytes)
+		bytes, err := entityToRaw(v)
+		if err != nil {
+			return fmt.Errorf("failed to marshal entity: %w", err)
 		}
+		values = append(values, bytes)
 	}
-	if len(values) > 0 {
-		return r.rc.RPush(r.ctx, key, values...).Err()
-	}
-	return nil
+	return r.rc.RPush(ctx, key, values...).Err()
 }
 
 // LPush prepends one or multiple values to a list.
-func (r *RedisAdapter) LPush(key string, value ...Entity) error {
-	values := make([]any, 0)
+func (r *RedisAdapter) LPush(ctx context.Context, key string, value ...Entity) error {
+	ctx = normalizeContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(value) == 0 {
+		return nil
+	}
+	values := make([]any, 0, len(value))
 	for _, v := range value {
-		if bytes, err := entityToRaw(v); err == nil {
-			values = append(values, bytes)
+		bytes, err := entityToRaw(v)
+		if err != nil {
+			return fmt.Errorf("failed to marshal entity: %w", err)
 		}
+		values = append(values, bytes)
 	}
-	if len(values) > 0 {
-		return r.rc.LPush(r.ctx, key, values...).Err()
-	}
-	return nil
+	return r.rc.LPush(ctx, key, values...).Err()
 }
 
 // RPop removes and gets the last element in a list.
-func (r *RedisAdapter) RPop(factory EntityFactory, key string) (Entity, error) {
-	if cmd := r.rc.RPop(r.ctx, key); cmd.Err() != nil {
-		return nil, cmd.Err()
-	} else {
-		if bytes, err := cmd.Bytes(); err != nil {
-			return nil, err
-		} else {
-			return rawToEntity(factory, bytes)
-		}
+func (r *RedisAdapter) RPop(ctx context.Context, factory EntityFactory, key string) (Entity, error) {
+	ctx = normalizeContext(ctx)
+	if factory == nil {
+		return nil, fmt.Errorf("entity factory cannot be nil")
 	}
+	bytes, err := r.rc.RPop(ctx, key).Bytes()
+	if err != nil {
+		return nil, err
+	}
+	return rawToEntity(factory, bytes)
 }
 
 // LPop removes and gets the first element in a list.
-func (r *RedisAdapter) LPop(factory EntityFactory, key string) (entity Entity, err error) {
-	if cmd := r.rc.LPop(r.ctx, key); cmd.Err() != nil {
-		return nil, cmd.Err()
-	} else {
-		if bytes, er := cmd.Bytes(); er != nil {
-			return nil, er
-		} else {
-			return rawToEntity(factory, bytes)
-		}
+func (r *RedisAdapter) LPop(ctx context.Context, factory EntityFactory, key string) (entity Entity, err error) {
+	ctx = normalizeContext(ctx)
+	if factory == nil {
+		return nil, fmt.Errorf("entity factory cannot be nil")
 	}
+	bytes, err := r.rc.LPop(ctx, key).Bytes()
+	if err != nil {
+		return nil, err
+	}
+	return rawToEntity(factory, bytes)
 }
 
 // BRPop is a blocking version of RPop. It removes and gets the last element in a list,
-// or blocks until one is available or the timeout is reached.
-func (r *RedisAdapter) BRPop(factory EntityFactory, timeout time.Duration, keys ...string) (key string, entity Entity, err error) {
-	if cmd := r.rc.BRPop(r.ctx, timeout, keys...); cmd.Err() != nil {
-		return "", nil, cmd.Err()
-	} else {
-		if result, er := cmd.Result(); er != nil {
-			return "", nil, er
-		} else {
-			key = result[0]
-			entity, err = rawToEntity(factory, []byte(result[1]))
-			return
-		}
+// or blocks until one is available, ctx is cancelled, or the timeout is reached.
+func (r *RedisAdapter) BRPop(ctx context.Context, factory EntityFactory, timeout time.Duration, keys ...string) (key string, entity Entity, err error) {
+	ctx = normalizeContext(ctx)
+	if factory == nil {
+		return "", nil, fmt.Errorf("entity factory cannot be nil")
 	}
+	result, er := r.rc.BRPop(ctx, timeout, keys...).Result()
+	if er != nil {
+		return "", nil, er
+	}
+	if len(result) < 2 {
+		return "", nil, fmt.Errorf("unexpected redis pop reply length: %d", len(result))
+	}
+	key = result[0]
+	entity, err = rawToEntity(factory, []byte(result[1]))
+	return key, entity, err
 }
 
 // BLPop is a blocking version of LPop. It removes and gets the first element in a list,
-// or blocks until one is available or the timeout is reached.
-func (r *RedisAdapter) BLPop(factory EntityFactory, timeout time.Duration, keys ...string) (key string, entity Entity, err error) {
-	if cmd := r.rc.BLPop(r.ctx, timeout, keys...); cmd.Err() != nil {
-		return "", nil, cmd.Err()
-	} else {
-		if result, er := cmd.Result(); er != nil {
-			return "", nil, er
-		} else {
-			key = result[0]
-			entity, err = rawToEntity(factory, []byte(result[1]))
-			return
-		}
+// or blocks until one is available, ctx is cancelled, or the timeout is reached.
+func (r *RedisAdapter) BLPop(ctx context.Context, factory EntityFactory, timeout time.Duration, keys ...string) (key string, entity Entity, err error) {
+	ctx = normalizeContext(ctx)
+	if factory == nil {
+		return "", nil, fmt.Errorf("entity factory cannot be nil")
 	}
+	result, er := r.rc.BLPop(ctx, timeout, keys...).Result()
+	if er != nil {
+		return "", nil, er
+	}
+	if len(result) < 2 {
+		return "", nil, fmt.Errorf("unexpected redis pop reply length: %d", len(result))
+	}
+	key = result[0]
+	entity, err = rawToEntity(factory, []byte(result[1]))
+	return key, entity, err
 }
 
 // LRange gets a range of elements from a list.
-func (r *RedisAdapter) LRange(factory EntityFactory, key string, start, stop int64) ([]Entity, error) {
-	if list, err := r.rc.LRange(r.ctx, key, start, stop).Result(); err != nil {
+func (r *RedisAdapter) LRange(ctx context.Context, factory EntityFactory, key string, start, stop int64) ([]Entity, error) {
+	ctx = normalizeContext(ctx)
+	if err := ctx.Err(); err != nil {
 		return nil, err
-	} else {
-		result := make([]Entity, 0)
-		for _, str := range list {
-			if entity, err := rawToEntity(factory, []byte(str)); err == nil {
-				result = append(result, entity)
-			}
-		}
-		return result, nil
 	}
+	if factory == nil {
+		return nil, fmt.Errorf("entity factory cannot be nil")
+	}
+
+	list, err := r.rc.LRange(ctx, key, start, stop).Result()
+	if err != nil {
+		return nil, err
+	}
+	result := make([]Entity, 0, len(list))
+	for _, str := range list {
+		ent, er := rawToEntity(factory, []byte(str))
+		if er != nil {
+			return nil, fmt.Errorf("failed to unmarshal element in list %s: %w", key, er)
+		}
+		result = append(result, ent)
+	}
+	return result, nil
 }
 
 // LLen gets the length of a list.
-func (r *RedisAdapter) LLen(key string) (result int64) {
-	return r.rc.LLen(r.ctx, key).Val()
+func (r *RedisAdapter) LLen(ctx context.Context, key string) (result int64) {
+	ctx = normalizeContext(ctx)
+	return r.rc.LLen(ctx, key).Val()
 }
 
 // endregion
@@ -417,21 +455,20 @@ func (r *RedisAdapter) LLen(key string) (result int64) {
 
 // ObtainLocker tries to obtain a new lock using a key with a given TTL.
 // It returns an ILocker instance if the lock is obtained, or an error otherwise.
-func (r *RedisAdapter) ObtainLocker(key string, ttl time.Duration) (ILocker, error) {
+func (r *RedisAdapter) ObtainLocker(ctx context.Context, key string, ttl time.Duration) (ILocker, error) {
 	// Create a cryptographically strong, unguessable token.
 	// The token authenticates lock ownership in the Release/Refresh/TTL Lua scripts,
 	// so it must be unpredictable (a timestamp-based ID would be forgeable).
 	token := GUID()
 
-	if ok, err := r.SetRawNX(key, []byte(token), ttl); err != nil {
+	ok, err := r.SetRawNX(ctx, key, []byte(token), ttl)
+	if err != nil {
 		return nil, err
-	} else {
-		if ok {
-			return &Locker{rc: r.rc, key: key, token: token}, nil
-		} else {
-			return nil, fmt.Errorf("locker key already exists")
-		}
 	}
+	if ok {
+		return &Locker{rc: r.rc, key: key, token: token}, nil
+	}
+	return nil, fmt.Errorf("locker key already exists: %w", ErrNotObtained)
 }
 
 // endregion

@@ -1,11 +1,11 @@
-// Redis based implementation of IDataCache interface
-//
+// Redis based implementation of ILocker interface.
 
 package facilities
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -45,14 +45,19 @@ func (l *Locker) Token() string {
 
 // TTL returns the remaining time-to-live of the lock. It returns 0 if the lock has expired.
 func (l *Locker) TTL(ctx context.Context) (time.Duration, error) {
+	if l.rc == nil {
+		return 0, fmt.Errorf("redis client not initialized")
+	}
+	ctx = normalizeContext(ctx)
 	res, err := luaPTTL.Run(ctx, l.rc, []string{l.key}, l.token).Result()
-	if err == redis.Nil {
+	if errors.Is(err, redis.Nil) {
 		return 0, nil
-	} else if err != nil {
+	}
+	if err != nil {
 		return 0, err
 	}
 
-	if num := res.(int64); num > 0 {
+	if num, ok := res.(int64); ok && num > 0 {
 		return time.Duration(num) * time.Millisecond, nil
 	}
 	return 0, nil
@@ -60,11 +65,16 @@ func (l *Locker) TTL(ctx context.Context) (time.Duration, error) {
 
 // Refresh extends the lock with a new TTL.
 func (l *Locker) Refresh(ctx context.Context, ttl time.Duration) error {
-	ttlVal := strconv.FormatInt(int64(ttl/time.Millisecond), 10)
+	if l.rc == nil {
+		return fmt.Errorf("redis client not initialized")
+	}
+	ctx = normalizeContext(ctx)
+	ttlVal := strconv.FormatInt(ttl.Milliseconds(), 10)
 	status, err := luaRefresh.Run(ctx, l.rc, []string{l.key}, l.token, ttlVal).Result()
 	if err != nil {
 		return err
-	} else if status == int64(1) {
+	}
+	if status == int64(1) {
 		return nil
 	}
 	return ErrNotObtained
@@ -72,10 +82,15 @@ func (l *Locker) Refresh(ctx context.Context, ttl time.Duration) error {
 
 // Release manually releases the lock.
 func (l *Locker) Release(ctx context.Context) error {
+	if l.rc == nil {
+		return fmt.Errorf("redis client not initialized")
+	}
+	ctx = normalizeContext(ctx)
 	res, err := luaRelease.Run(ctx, l.rc, []string{l.key}, l.token).Result()
 	if errors.Is(err, redis.Nil) {
 		return ErrLockNotHeld
-	} else if err != nil {
+	}
+	if err != nil {
 		return err
 	}
 

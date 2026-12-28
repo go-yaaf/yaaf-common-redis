@@ -1,9 +1,9 @@
 package main
 
 import (
+	"context"
 	"github.com/go-yaaf/yaaf-common/logger"
 	"github.com/go-yaaf/yaaf-common/messaging"
-	_ "github.com/go-yaaf/yaaf-common/messaging"
 	"math/rand"
 	"sync"
 	"time"
@@ -43,18 +43,17 @@ func (p *RedisConsumer) GetError() error {
 	return p.error
 }
 
-// Run starts the publisher
+// Run starts the consumer
 func (p *RedisConsumer) run(wg *sync.WaitGroup) {
+	if wg != nil {
+		defer wg.Done()
+	}
 
-	rand.NewSource(time.Now().UnixNano())
-
+	ctx := context.Background()
 	// Run consumer until no messages are in the queue
 	for {
-		if msg, err := p.mq.Pop(NewStatusMessage, time.Minute, p.queue); err != nil {
+		if msg, err := p.mq.Pop(ctx, NewStatusMessage, time.Minute, p.queue); err != nil {
 			logger.Error("Error pop message: %s", err.Error())
-			if wg != nil {
-				wg.Done()
-			}
 			return
 		} else {
 			sm := msg.(*StatusMessage)

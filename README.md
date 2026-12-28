@@ -1,5 +1,5 @@
 # GO-YAAF Redis Middleware
-![Project status](https://img.shields.io/badge/version-1.2-green.svg)
+![Project status](https://img.shields.io/badge/version-1.3-green.svg)
 [![Build](https://github.com/go-yaaf/yaaf-common-redis/actions/workflows/build.yml/badge.svg)](https://github.com/go-yaaf/yaaf-common-redis/actions/workflows/build.yml)
 [![Coverage Status](https://coveralls.io/repos/go-yaaf/yaaf-common-redis/badge.svg?branch=main&service=github)](https://coveralls.io/github/go-yaaf/yaaf-common-redis?branch=main)
 [![Go Report Card](https://goreportcard.com/badge/github.com/go-yaaf/yaaf-common-redis)](https://goreportcard.com/report/github.com/go-yaaf/yaaf-common-redis)
@@ -63,12 +63,13 @@ The `RedisAdapter` struct implements both `IDataCache` and `IMessageBus`, so a s
 
 ```go
 import (
+    "context"
     "fmt"
-    "time"
     facilities "github.com/go-yaaf/yaaf-common-redis/redis"
 )
 
 func main() {
+    ctx := context.Background()
     uri := "redis://localhost:6379/0"
     dataCache, err := facilities.NewRedisDataCache(uri)
     if err != nil {
@@ -76,7 +77,7 @@ func main() {
     }
 
     // Check connectivity
-    if err := dataCache.Ping(3, 1*time.Second); err != nil {
+    if err := dataCache.Ping(ctx, 3, 1); err != nil {
         fmt.Println("Could not connect to Redis")
     } else {
         fmt.Println("Connected to Redis!")
@@ -131,16 +132,17 @@ You can use `Set` and `Get` for basic CRUD operations.
 
 ```go
 // Create a new hero
+ctx := context.Background()
 hero := model.NewHero("1", "superman", "flight", 100)
 
 // Set the entity with a key and optional expiration
-err := dataCache.Set("hero:1", hero, 5*time.Minute)
+err := dataCache.Set(ctx, "hero:1", hero, 5*time.Minute)
 if err != nil {
     // handle error
 }
 
 // Get the entity
-result, err := dataCache.Get(func() entity.Entity { return &model.Hero{} }, "hero:1")
+result, err := dataCache.Get(ctx, func() entity.Entity { return &model.Hero{} }, "hero:1")
 if err != nil {
     // handle error
 }
@@ -157,16 +159,17 @@ import "github.com/go-yaaf/yaaf-common/entity"
 ...
 
 // Set multiple fields in a hash
-err := dataCache.HSet("hero_profile:1", "name", &entity.Any{Value: "Superman"})
-err = dataCache.HSet("hero_profile:1", "power", &entity.Any{Value: "Flight"})
+ctx := context.Background()
+err := dataCache.HSet(ctx, "hero_profile:1", "name", &entity.Any{Value: "Superman"})
+err = dataCache.HSet(ctx, "hero_profile:1", "power", &entity.Any{Value: "Flight"})
 
 // Get a single field from a hash
-result, err := dataCache.HGet(func() entity.Entity { return &entity.Any{} }, "hero_profile:1", "name")
+result, err := dataCache.HGet(ctx, func() entity.Entity { return &entity.Any{} }, "hero_profile:1", "name")
 name := result.(*entity.Any).Value
 fmt.Println("Hero Name:", name)
 
 // Get all fields from a hash
-allFields, err := dataCache.HGetAll(func() entity.Entity { return &entity.Any{} }, "hero_profile:1")
+allFields, err := dataCache.HGetAll(ctx, func() entity.Entity { return &entity.Any{} }, "hero_profile:1")
 for field, val := range allFields {
     fmt.Printf("%s: %v\n", field, val.(*entity.Any).Value)
 }
@@ -203,17 +206,19 @@ This pattern allows broadcasting messages to multiple subscribers on a topic.
 
 ```go
 // 1. Create a message bus
+ctx := context.Background()
 messageBus, _ := facilities.NewRedisMessageBus("redis://localhost:6379")
 
 // 2. Define a callback function for the subscriber
-callback := func(msg messaging.IMessage) {
+callback := func(msg messaging.IMessage) bool {
     if myMsg, ok := msg.(*model.MyMessage); ok {
         fmt.Printf("Subscriber received: %s on topic %s\n", myMsg.Text, myMsg.Topic())
     }
+    return true
 }
 
-// 3. Subscribe to a topic
-_, err := messageBus.Subscribe("my_subscriber", func() messaging.IMessage { return &model.MyMessage{} }, callback, "my_topic")
+// 3. Subscribe to a topic (cancelling ctx stops the subscription)
+_, err := messageBus.Subscribe(ctx, "my_subscriber", func() messaging.IMessage { return &model.MyMessage{} }, callback, "my_topic")
 if err != nil {
     panic(err)
 }
@@ -222,7 +227,7 @@ time.Sleep(1 * time.Second) // Wait for subscriber to be ready
 
 // 4. Publish a message
 msg := model.NewMessage("my_topic", "Hello, Pub/Sub!")
-err = messageBus.Publish(msg)
+err = messageBus.Publish(ctx, msg)
 if err != nil {
     panic(err)
 }
@@ -234,12 +239,13 @@ This pattern is for point-to-point messaging, where each message is processed by
 
 ```go
 // 1. Create a message bus
+ctx := context.Background()
 messageBus, _ := facilities.NewRedisMessageBus("redis://localhost:6379")
 
 // 2. Push a message to the queue (topic)
 queueName := "my_queue"
 msg := model.NewMessage(queueName, "Hello, Queue!")
-err = messageBus.Push(msg)
+err = messageBus.Push(ctx, msg)
 if err != nil {
     panic(err)
 }
@@ -247,7 +253,7 @@ if err != nil {
 // 3. Pop a message from the queue
 // The timeout parameter determines how long to block if the queue is empty.
 // A timeout of 5 seconds is used here.
-retrievedMsg, err := messageBus.Pop(func() messaging.IMessage { return &model.MyMessage{} }, 5*time.Second, queueName)
+retrievedMsg, err := messageBus.Pop(ctx, func() messaging.IMessage { return &model.MyMessage{} }, 5*time.Second, queueName)
 if err != nil {
     panic(err)
 }

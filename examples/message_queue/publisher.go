@@ -1,8 +1,8 @@
 package main
 
 import (
+	"context"
 	"github.com/go-yaaf/yaaf-common/messaging"
-	_ "github.com/go-yaaf/yaaf-common/messaging"
 	"math/rand"
 	"sync"
 	"time"
@@ -58,24 +58,27 @@ func (p *RedisPublisher) GetError() error {
 
 // Run starts the publisher
 func (p *RedisPublisher) run(wg *sync.WaitGroup) {
+	if wg != nil {
+		defer wg.Done()
+	}
 
-	rand.NewSource(time.Now().UnixNano())
+	ticker := time.NewTicker(p.interval)
+	defer ticker.Stop()
+	timer := time.NewTimer(p.duration)
+	defer timer.Stop()
 
+	ctx := context.Background()
 	// Run publisher until timeout and push status message every time interval
-	after := time.After(p.duration)
 	for {
 		select {
-		case _ = <-time.Tick(p.interval):
+		case <-ticker.C:
 			cpu := rand.Intn(100)
 			ram := rand.Intn(100)
 			message := newStatusMessage(p.queue, NewStatus1(cpu, ram).(*Status))
-			if err := p.mq.Push(message); err != nil {
-				break
+			if err := p.mq.Push(ctx, message); err != nil {
+				return
 			}
-		case <-after:
-			if wg != nil {
-				wg.Done()
-			}
+		case <-timer.C:
 			return
 		}
 	}

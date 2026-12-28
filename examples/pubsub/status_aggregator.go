@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"github.com/go-yaaf/yaaf-common/logger"
 	"github.com/go-yaaf/yaaf-common/messaging"
 	"sync"
@@ -62,7 +63,7 @@ func (p *StatusAggregator) GetError() error {
 
 // Start the consumer
 func (p *StatusAggregator) Start(wg *sync.WaitGroup) {
-	if subscriber, err := p.mq.Subscribe("subscriber", NewStatusMessage, p.processMessage, p.topic); err != nil {
+	if subscriber, err := p.mq.Subscribe(context.Background(), "subscriber", NewStatusMessage, p.processMessage, p.topic); err != nil {
 		p.error = err
 	} else {
 		logger.Info("subscriber: %s is running", subscriber)
@@ -73,6 +74,7 @@ func (p *StatusAggregator) Start(wg *sync.WaitGroup) {
 // This consumer aggregate average data for the provided time window
 func (p *StatusAggregator) processMessage(message messaging.IMessage) bool {
 	p.locker.Lock()
+	defer p.locker.Unlock()
 	sm := message.(*StatusMessage)
 
 	if p.status == nil {
@@ -90,7 +92,6 @@ func (p *StatusAggregator) processMessage(message messaging.IMessage) bool {
 		p.status.RAM = p.status.RAM + sm.Status.RAM
 		p.status.UpdatedOn = sm.Status.CreatedOn
 	}
-	p.locker.Unlock()
 	return true
 }
 
@@ -110,17 +111,20 @@ func (p *StatusAggregator) logAggregatedStatus() {
 
 // Run starts the time window collector
 func (p *StatusAggregator) run(wg *sync.WaitGroup) {
+	if wg != nil {
+		defer wg.Done()
+	}
 
-	// Run publisher until timeout and push status message every time interval
-	after := time.After(p.duration)
+	ticker := time.NewTicker(p.interval)
+	defer ticker.Stop()
+	timer := time.NewTimer(p.duration)
+	defer timer.Stop()
+
 	for {
 		select {
-		case _ = <-time.Tick(p.interval):
+		case <-ticker.C:
 			p.logAggregatedStatus()
-		case <-after:
-			if wg != nil {
-				wg.Done()
-			}
+		case <-timer.C:
 			return
 		}
 	}

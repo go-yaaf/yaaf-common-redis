@@ -5,6 +5,7 @@
 package test
 
 import (
+	"context"
 	"fmt"
 	"github.com/go-yaaf/yaaf-common-redis/redis"
 	"github.com/go-yaaf/yaaf-common/logger"
@@ -50,6 +51,9 @@ func (s *RedisConsumerTestSuite) SetupSuite() {
 
 // TearDownSuite will be run once at the end of the testing suite, after all tests have been run
 func (s *RedisConsumerTestSuite) TearDownSuite() {
+	if s.mq != nil {
+		_ = s.mq.Close()
+	}
 	err := utils.DockerUtils().StopContainer(containerName)
 	assert.Nil(s.T(), err)
 }
@@ -63,7 +67,7 @@ func (s *RedisConsumerTestSuite) createSUT() messaging.IMessageBus {
 		panic(any(err))
 	}
 
-	if err := sut.Ping(5, 5); err != nil {
+	if err := sut.Ping(context.Background(), 5, 5); err != nil {
 		fmt.Println("error pinging database")
 		panic(any(err))
 	}
@@ -78,7 +82,7 @@ func (s *RedisConsumerTestSuite) TestRedisMessageBus_Consumer() {
 	wg.Add(2)
 
 	// Create and run hero consumer
-	consumer, err := s.mq.CreateConsumer("consumer", NewHeroMessage, "hero")
+	consumer, err := s.mq.CreateConsumer(context.Background(), "consumer", NewHeroMessage, "hero")
 	if err != nil {
 		fmt.Println("error creating consumer", err.Error())
 		panic(any(err))
@@ -98,11 +102,13 @@ func (s *RedisConsumerTestSuite) TestRedisMessageBus_Consumer() {
 }
 
 func consumerReader(c messaging.IMessageConsumer, wg *sync.WaitGroup) {
+	defer wg.Done()
+	ctx := context.Background()
 	for {
-		message, err := c.Read(time.Second * 5)
+		message, err := c.Read(ctx, time.Second*5)
 		if err != nil {
 			fmt.Println("consumer read error", err.Error())
-			wg.Done()
+			return
 		} else {
 			sm := message.(*HeroMessage)
 			logger.Info("[consumerReader] hero: %s", sm.Hero.NAME())

@@ -48,108 +48,112 @@ messageBus, err := facilities.NewRedisMessageBus("redis://localhost:6379/0")
 
 ## IDataCache - Key Operations
 
+All `IDataCache` and `IMessageBus` operations (as well as `ILocker` TTL/Refresh/Release, `IMessageProducer.Publish`, and `IMessageConsumer.Read`) take a `context.Context` as their first parameter.
+
 ### Basic Key-Value
 
 ```go
+ctx := context.Background()
+
 // Set a value with optional expiration
-err := cache.Set("key", entity, 5*time.Minute)
+err := cache.Set(ctx, "key", entity, 5*time.Minute)
 
 // Get a value
-entity, err := cache.Get(func() entity.Entity { return &MyEntity{} }, "key")
+entity, err := cache.Get(ctx, func() entity.Entity { return &MyEntity{} }, "key")
 
 // SetNX - set only if not exists
-ok, err := cache.SetNX("key", entity, 5*time.Minute)
+ok, err := cache.SetNX(ctx, "key", entity, 5*time.Minute)
 
 // Delete keys
-err := cache.Del("key1", "key2")
+err := cache.Del(ctx, "key1", "key2")
 
 // Check if key exists
-exists, err := cache.Exists("key")
+exists, err := cache.Exists(ctx, "key")
 
 // Rename key
-err := cache.Rename("oldKey", "newKey")
+err := cache.Rename(ctx, "oldKey", "newKey")
 
 // Scan keys by pattern
-keys, cursor, err := cache.Scan(0, "user:*", 100)
+keys, cursor, err := cache.Scan(ctx, 0, "user:*", 100)
 ```
 
 ### Raw Operations
 
 ```go
 // Set/Get raw bytes
-err := cache.SetRaw("key", []byte("value"), time.Minute)
-bytes, err := cache.GetRaw("key")
+err := cache.SetRaw(ctx, "key", []byte("value"), time.Minute)
+bytes, err := cache.GetRaw(ctx, "key")
 
 // Batch operations
-entities, err := cache.GetKeys(factory, "key1", "key2")
-tuples, err := cache.GetRawKeys("key1", "key2")
+entities, err := cache.GetKeys(ctx, factory, "key1", "key2")
+tuples, err := cache.GetRawKeys(ctx, "key1", "key2")
 ```
 
 ## IDataCache - Hash Operations
 
 ```go
 // Set hash field
-err := cache.HSet("hash:1", "field", entity)
+err := cache.HSet(ctx, "hash:1", "field", entity)
 
 // Get hash field
-entity, err := cache.HGet(factory, "hash:1", "field")
+entity, err := cache.HGet(ctx, factory, "hash:1", "field")
 
 // Get all fields
-allFields, err := cache.HGetAll(factory, "hash:1")
+allFields, err := cache.HGetAll(ctx, factory, "hash:1")
 
 // Get all field names
-keys, err := cache.HKeys("hash:1")
+keys, err := cache.HKeys(ctx, "hash:1")
 
 // SetNX for hash field
-ok, err := cache.HSetNX("hash:1", "field", entity)
+ok, err := cache.HSetNX(ctx, "hash:1", "field", entity)
 
 // Delete hash fields
-err := cache.HDel("hash:1", "field1", "field2")
+err := cache.HDel(ctx, "hash:1", "field1", "field2")
 
 // Check if field exists
-exists, err := cache.HExists("hash:1", "field")
+exists, err := cache.HExists(ctx, "hash:1", "field")
 
 // Raw hash operations
-err := cache.HSetRaw("hash:1", "field", []byte("value"))
-bytes, err := cache.HGetRaw("hash:1", "field")
-rawAll, err := cache.HGetRawAll("hash:1")
+err := cache.HSetRaw(ctx, "hash:1", "field", []byte("value"))
+bytes, err := cache.HGetRaw(ctx, "hash:1", "field")
+rawAll, err := cache.HGetRawAll(ctx, "hash:1")
 ```
 
 ## IDataCache - List Operations
 
 ```go
 // Push to right (append)
-err := cache.RPush("list:1", entity1, entity2)
+err := cache.RPush(ctx, "list:1", entity1, entity2)
 
 // Push to left (prepend)
-err := cache.LPush("list:1", entity1, entity2)
+err := cache.LPush(ctx, "list:1", entity1, entity2)
 
 // Pop from right
-entity, err := cache.RPop(factory, "list:1")
+entity, err := cache.RPop(ctx, factory, "list:1")
 
 // Pop from left
-entity, err := cache.LPop(factory, "list:1")
+entity, err := cache.LPop(ctx, factory, "list:1")
 
-// Blocking pop (waits for timeout)
-key, entity, err := cache.BRPop(factory, 5*time.Second, "list:1", "list:2")
-key, entity, err := cache.BLPop(factory, 5*time.Second, "list:1", "list:2")
+// Blocking pop (waits for timeout or ctx cancellation)
+key, entity, err := cache.BRPop(ctx, factory, 5*time.Second, "list:1", "list:2")
+key, entity, err := cache.BLPop(ctx, factory, 5*time.Second, "list:1", "list:2")
 
 // Get range of elements
-entities, err := cache.LRange(factory, "list:1", 0, -1) // all elements
+entities, err := cache.LRange(ctx, factory, "list:1", 0, -1) // all elements
 
 // Get list length
-length := cache.LLen("list:1")
+length := cache.LLen(ctx, "list:1")
 ```
 
 ## IDataCache - Distributed Locking
 
 ```go
 // Obtain a lock
-locker, err := cache.ObtainLocker("lock:resource", 10*time.Second)
+locker, err := cache.ObtainLocker(ctx, "lock:resource", 10*time.Second)
 if err != nil {
     // Lock already held by another client
 }
-defer locker.Release()
+defer locker.Release(ctx)
 
 // Use the lock
 // ... protected code here ...
@@ -183,13 +187,15 @@ func NewMessage(topic, text string) *MyMessage {
 
 ```go
 // Define callback
-callback := func(msg messaging.IMessage) {
+callback := func(msg messaging.IMessage) bool {
     myMsg := msg.(*model.MyMessage)
     fmt.Printf("Received: %s on topic %s\n", myMsg.Text, myMsg.Topic())
+    return true
 }
 
-// Subscribe to topic(s)
+// Subscribe to topic(s); cancelling ctx stops the subscription
 subscriptionId, err := messageBus.Subscribe(
+    ctx,
     "subscriber-name",
     func() messaging.IMessage { return &model.MyMessage{} },
     callback,
@@ -198,6 +204,7 @@ subscriptionId, err := messageBus.Subscribe(
 
 // Pattern subscription (wildcard support)
 subscriptionId, err := messageBus.Subscribe(
+    ctx,
     "subscriber-name",
     factory,
     callback,
@@ -205,29 +212,30 @@ subscriptionId, err := messageBus.Subscribe(
 )
 
 // Unsubscribe
-messageBus.Unsubscribe(subscriptionId)
+messageBus.Unsubscribe(ctx, subscriptionId)
 ```
 
 ### Publish
 
 ```go
 msg := model.NewMessage("my-topic", "Hello, Pub/Sub!")
-err := messageBus.Publish(msg)
+err := messageBus.Publish(ctx, msg)
 
 // Publish multiple messages
-err := messageBus.Publish(msg1, msg2, msg3)
+err := messageBus.Publish(ctx, msg1, msg2, msg3)
 ```
 
 ### Producer/Consumer Pattern
 
 ```go
 // Create producer
-producer, err := messageBus.CreateProducer("my-topic")
-err = producer.Publish(msg1, msg2)
+producer, err := messageBus.CreateProducer(ctx, "my-topic")
+err = producer.Publish(ctx, msg1, msg2)
 producer.Close()
 
 // Create consumer
 consumer, err := messageBus.CreateConsumer(
+    ctx,
     "subscription-name",
     func() messaging.IMessage { return &model.MyMessage{} },
     "my-topic",
@@ -235,7 +243,7 @@ consumer, err := messageBus.CreateConsumer(
 
 // Read messages in loop
 for {
-    msg, err := consumer.Read(5 * time.Second)
+    msg, err := consumer.Read(ctx, 5 * time.Second)
     if err != nil {
         // Handle timeout or error
         continue
@@ -254,10 +262,10 @@ For point-to-point messaging where each message is processed by a single consume
 
 ```go
 msg := model.NewMessage("my-queue", "Hello, Queue!")
-err := messageBus.Push(msg)
+err := messageBus.Push(ctx, msg)
 
 // Push multiple messages
-err := messageBus.Push(msg1, msg2, msg3)
+err := messageBus.Push(ctx, msg1, msg2, msg3)
 ```
 
 ### Pop from Queue
@@ -265,6 +273,7 @@ err := messageBus.Push(msg1, msg2, msg3)
 ```go
 // Non-blocking pop (timeout = 0)
 msg, err := messageBus.Pop(
+    ctx,
     func() messaging.IMessage { return &model.MyMessage{} },
     0,
     "my-queue",
@@ -272,6 +281,7 @@ msg, err := messageBus.Pop(
 
 // Blocking pop with timeout
 msg, err := messageBus.Pop(
+    ctx,
     func() messaging.IMessage { return &model.MyMessage{} },
     5*time.Second,
     "my-queue",
@@ -313,20 +323,20 @@ Most methods require an EntityFactory or MessageFactory parameter:
 factory := func() entity.Entity { return &Hero{} }
 
 // Used to deserialize stored data
-hero, err := cache.Get(factory, "hero:1")
+hero, err := cache.Get(ctx, factory, "hero:1")
 
 // MessageFactory creates a new instance of a message
 msgFactory := func() messaging.IMessage { return &MyMessage{} }
 
 // Used to deserialize received messages
-msg, err := messageBus.Pop(msgFactory, 5*time.Second, "queue")
+msg, err := messageBus.Pop(ctx, msgFactory, 5*time.Second, "queue")
 ```
 
 ## Connection Management
 
 ```go
 // Check connectivity
-err := cache.Ping(3, 1) // 3 retries, 1 second interval
+err := cache.Ping(ctx, 3, 1) // 3 retries, 1 second interval
 
 // Close connection
 err := cache.Close()
@@ -346,10 +356,10 @@ For simple values, use `entity.Any`:
 import "github.com/go-yaaf/yaaf-common/entity"
 
 // Store
-err := cache.Set("key", &entity.Any{Value: "hello"}, time.Minute)
+err := cache.Set(ctx, "key", &entity.Any{Value: "hello"}, time.Minute)
 
 // Retrieve
-result, err := cache.Get(func() entity.Entity { return &entity.Any{} }, "key")
+result, err := cache.Get(ctx, func() entity.Entity { return &entity.Any{} }, "key")
 value := result.(*entity.Any).Value
 ```
 
@@ -357,11 +367,12 @@ value := result.(*entity.Any).Value
 
 ```go
 // Store object fields in hash
-cache.HSet("user:123", "name", &entity.Any{Value: "John"})
-cache.HSet("user:123", "email", &entity.Any{Value: "john@example.com"})
+cache.HSet(ctx, "user:123", "name", &entity.Any{Value: "John"})
+cache.HSet(ctx, "user:123", "email", &entity.Any{Value: "john@example.com"})
 
 // Get all fields
 allFields, err := cache.HGetAll(
+    ctx,
     func() entity.Entity { return &entity.Any{} },
     "user:123",
 )
@@ -377,7 +388,7 @@ for field, val := range allFields {
 for i := 0; i < workerCount; i++ {
     go func() {
         for {
-            msg, err := messageBus.Pop(factory, 5*time.Second, "work-queue")
+            msg, err := messageBus.Pop(ctx, factory, 5*time.Second, "work-queue")
             if err != nil {
                 continue
             }
@@ -392,6 +403,7 @@ for i := 0; i < workerCount; i++ {
 ```go
 // Subscribe to multiple topics
 subscriptionId, err := messageBus.Subscribe(
+    ctx,
     "multi-subscriber",
     factory,
     callback,
@@ -400,6 +412,7 @@ subscriptionId, err := messageBus.Subscribe(
 
 // Subscribe with pattern
 subscriptionId, err := messageBus.Subscribe(
+    ctx,
     "pattern-subscriber",
     factory,
     callback,
@@ -421,21 +434,25 @@ subscriptionId, err := messageBus.Subscribe(
 
 6. **Thread Safety**: All operations are thread-safe and can be used concurrently.
 
-7. **Context**: All Redis operations use a background context internally.
+7. **Context**: All operations accept a `context.Context` as their first parameter (defaulting to `context.Background()` if `nil`). Cancelling the context passed to `Subscribe` stops the subscription.
 
-8. **DB Selection**: Redis DB number (0-15) can be specified in the connection URI. Default is 0.
+8. **Subscription Readiness**: `Subscribe` and `CreateConsumer` require at least one topic and wait for Redis to confirm the subscription (`ps.Receive(ctx)`) before returning.
+
+9. **Strict Batch Errors**: `GetKeys`, `GetRawKeys`, `HGetAll`, and `LRange` return an error if any stored entry fails to unmarshal or has an unexpected type.
+
+10. **DB Selection**: Redis DB number (0-15) can be specified in the connection URI. Default is 0.
 
 ## Error Handling
 
 ```go
 // Always check errors
-entity, err := cache.Get(factory, "key")
+entity, err := cache.Get(ctx, factory, "key")
 if err != nil {
     // Handle error (key not found, connection error, etc.)
 }
 
 // SetNX returns false if key exists (not an error)
-ok, err := cache.SetNX("key", entity, time.Minute)
+ok, err := cache.SetNX(ctx, "key", entity, time.Minute)
 if err != nil {
     // Handle error
 }
@@ -452,10 +469,10 @@ Complete working examples are available in:
 
 ## Dependencies
 
-- github.com/go-yaaf/yaaf-common v1.2.182+
-- github.com/redis/go-redis/v9 v9.17.3+
+- github.com/go-yaaf/yaaf-common v1.3.1+
+- github.com/redis/go-redis/v9 v9.24.1+
 
 ## Version
 
-Current version: 1.2.x
-Requires Go 1.24.0+
+Current version: 1.3.x
+Requires Go 1.26.12+

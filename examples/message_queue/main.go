@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	cr "github.com/go-yaaf/yaaf-common-redis/redis"
 	"github.com/go-yaaf/yaaf-common/logger"
 	"sync"
@@ -25,8 +26,9 @@ func main() {
 		logger.Error("could not create message bus instance: %s", err.Error())
 		return
 	}
+	defer bus.Close()
 	// Try to connect to the Redis instance
-	err = bus.Ping(3, 1)
+	err = bus.Ping(context.Background(), 3, 1)
 	if err != nil {
 		logger.Error("could not connect to the message bus, make sure the Redis instance is running: %s", err.Error())
 		return

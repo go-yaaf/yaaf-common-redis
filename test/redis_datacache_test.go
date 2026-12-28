@@ -4,6 +4,7 @@
 package test
 
 import (
+	"context"
 	"fmt"
 	"github.com/go-yaaf/yaaf-common-redis/redis"
 	"github.com/go-yaaf/yaaf-common/database"
@@ -54,6 +55,9 @@ func (s *RedisCacheTestSuite) SetupSuite() {
 
 // TearDownSuite will be run once at the end of the testing suite, after all tests have been run
 func (s *RedisCacheTestSuite) TearDownSuite() {
+	if s.cache != nil {
+		_ = s.cache.Close()
+	}
 	err := utils.DockerUtils().StopContainer(containerName)
 	assert.Nil(s.T(), err)
 }
@@ -67,14 +71,15 @@ func (s *RedisCacheTestSuite) createSUT() database.IDataCache {
 		panic(any(err))
 	}
 
-	if err := sut.Ping(5, 5); err != nil {
+	ctx := context.Background()
+	if err := sut.Ping(ctx, 5, 5); err != nil {
 		fmt.Println("error pinging database")
 		panic(any(err))
 	}
 
 	// Initialize sut
 	for _, hero := range list_of_heroes {
-		if er := sut.Set(fmt.Sprintf("%s:%s", hero.TABLE(), hero.ID()), hero); er != nil {
+		if er := sut.Set(ctx, fmt.Sprintf("%s:%s", hero.TABLE(), hero.ID()), hero); er != nil {
 			s.T().Errorf("error: %s", er.Error())
 		}
 	}
@@ -83,12 +88,13 @@ func (s *RedisCacheTestSuite) createSUT() database.IDataCache {
 
 // TestDatabaseSet operation
 func (s *RedisCacheTestSuite) TestDataCacheSet() {
+	ctx := context.Background()
 
 	for _, item := range list_of_heroes {
 		heroId := fmt.Sprintf("%s:%s", item.TABLE(), item.ID())
 
 		// Set data in cache
-		if err := s.cache.Set(heroId, item); err != nil {
+		if err := s.cache.Set(ctx, heroId, item); err != nil {
 			s.T().Errorf("error: %s", err.Error())
 		}
 	}
@@ -96,12 +102,12 @@ func (s *RedisCacheTestSuite) TestDataCacheSet() {
 	heroId := fmt.Sprintf("%s:%s", hero.TABLE(), hero.ID())
 
 	// Set data in cache
-	if err := s.cache.Set(heroId, hero); err != nil {
+	if err := s.cache.Set(ctx, heroId, hero); err != nil {
 		s.T().Errorf("error: %s", err.Error())
 	}
 
 	// Get data from cache
-	if result, err := s.cache.Get(NewHero, heroId); err != nil {
+	if result, err := s.cache.Get(ctx, NewHero, heroId); err != nil {
 		s.T().Errorf("error: %s", err.Error())
 	} else {
 		fmt.Println(result.ID(), result.NAME())
@@ -111,7 +117,7 @@ func (s *RedisCacheTestSuite) TestDataCacheSet() {
 
 // TestDataCacheScan operation
 func (s *RedisCacheTestSuite) TestDataCacheScan() {
-	if keys, cur, err := s.cache.Scan(0, "", 100); err != nil {
+	if keys, cur, err := s.cache.Scan(context.Background(), 0, "", 100); err != nil {
 		s.T().Errorf("error: %s", err.Error())
 	} else {
 		fmt.Println("cursor", cur)

@@ -5,6 +5,7 @@
 package test
 
 import (
+	"context"
 	"fmt"
 	"github.com/go-yaaf/yaaf-common-redis/redis"
 	"github.com/go-yaaf/yaaf-common/logger"
@@ -50,6 +51,9 @@ func (s *RedisPubSubTestSuite) SetupSuite() {
 
 // TearDownSuite will be run once at the end of the testing suite, after all tests have been run
 func (s *RedisPubSubTestSuite) TearDownSuite() {
+	if s.mq != nil {
+		_ = s.mq.Close()
+	}
 	err := utils.DockerUtils().StopContainer(containerName)
 	assert.Nil(s.T(), err)
 }
@@ -63,7 +67,7 @@ func (s *RedisPubSubTestSuite) createSUT() messaging.IMessageBus {
 		panic(any(err))
 	}
 
-	if err := sut.Ping(5, 5); err != nil {
+	if err := sut.Ping(context.Background(), 5, 5); err != nil {
 		fmt.Println("error pinging database")
 		panic(any(err))
 	}
